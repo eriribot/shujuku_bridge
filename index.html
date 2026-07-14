@@ -1,0 +1,174 @@
+<head>
+  <meta charset="UTF-8" />
+  <script>
+    ;(() => {
+      const FLIGHT_LOG_KEY = '__testcard_srw_flight_log';
+      const PRELUDE_STYLE_ID = 'testcard-srw-prelude-hide-style';
+      const ACTIVE_ATTR = 'data-testcard-same-layer-active';
+      const MAX_LOG = 160;
+
+      const getHostWindow = () => {
+        try {
+          return window.parent && window.parent !== window ? window.parent : window;
+        } catch (_e) {
+          return window;
+        }
+      };
+
+      const getHostChat = hostWindow => {
+        try {
+          const chat = hostWindow.SillyTavern?.getContext?.()?.chat ?? hostWindow.SillyTavern?.chat ?? [];
+          return Array.isArray(chat) ? chat : [];
+        } catch (_e) {
+          return [];
+        }
+      };
+
+      const getCurrentMessageId = () => {
+        try {
+          const mesid = window.frameElement?.closest?.('.mes')?.getAttribute('mesid');
+          const value = Number(mesid);
+          if (Number.isFinite(value)) return value;
+        } catch (_e) {}
+        return null;
+      };
+
+      const getMessageId = (message, fallback) => {
+        const value = Number(message?.message_id ?? fallback);
+        return Number.isFinite(value) ? value : fallback;
+      };
+
+      const isBridgeMessage = (message, messageId, currentMessageId) => {
+        const extra = message?.extra ?? {};
+        if (!Number.isFinite(messageId) || messageId === currentMessageId) return false;
+        if (extra._testcard_same_layer_host === true) return false;
+        return (
+          extra._acu_true_same_layer === true ||
+          extra._acu_same_layer === true ||
+          Boolean(extra._acu_same_layer_exchange_id) ||
+          message?.is_hidden === true
+        );
+      };
+
+      const bridgeIds = (hostWindow, currentMessageId) => {
+        const ids = new Set();
+        getHostChat(hostWindow).forEach((message, index) => {
+          const messageId = getMessageId(message, index);
+          if (isBridgeMessage(message, messageId, currentMessageId)) ids.add(messageId);
+        });
+        return [...ids].sort((a, b) => a - b);
+      };
+
+      const isVisible = el => {
+        if (!el) return false;
+        const cs = getComputedStyle(el);
+        const rect = el.getBoundingClientRect();
+        return cs.display !== 'none' && cs.visibility !== 'hidden' && Number(cs.opacity || 1) !== 0 && rect.width > 0 && rect.height > 0;
+      };
+
+      const buildPreludeCss = ids => {
+        const dynamic = ids.length
+          ? `${ids.map(id => `#chat .mes[mesid="${id}"]`).join(',\n')} {
+              display: none !important;
+              visibility: hidden !important;
+              pointer-events: none !important;
+            }`
+          : '';
+        return `
+          #chat .mes[data-acu-same-layer-hidden="true"],
+          #chat .mes.acu-same-layer-hidden,
+          #chat .mes[hidden].acu-same-layer-hidden,
+          #chat .mes[is_hidden="true"],
+          #chat .mes[data-is-hidden="true"],
+          #chat .mes.mes_hidden,
+          #chat .mes.hidden {
+            display: none !important;
+            visibility: hidden !important;
+            pointer-events: none !important;
+          }
+
+          ${dynamic}
+        `;
+      };
+
+      const ensurePreludeStyle = (hostDocument, ids) => {
+        let style = hostDocument.getElementById(PRELUDE_STYLE_ID);
+        if (!style) {
+          style = hostDocument.createElement('style');
+          style.id = PRELUDE_STYLE_ID;
+          (hostDocument.head || hostDocument.documentElement).appendChild(style);
+        }
+        style.textContent = buildPreludeCss(ids);
+      };
+
+      const writeFlightLog = (hostWindow, stage, ids) => {
+        try {
+          const hostDocument = hostWindow.document;
+          const visibleBridgeIds = ids.filter(id => isVisible(hostDocument.querySelector(`.mes[mesid="${id}"]`)));
+          const visibleAcuRoots = [...hostDocument.querySelectorAll('.acu-dice-ui-root.acu-mode-fixed, #acu-nav-bar')].filter(isVisible).length;
+          const entry = {
+            stage,
+            t: Math.round(performance.now() * 10) / 10,
+            currentMessageId: getCurrentMessageId(),
+            chatLength: getHostChat(hostWindow).length,
+            bridgeIds: ids,
+            visibleBridgeIds,
+            visibleAcuRoots,
+            hasTestcardHost: Boolean(hostDocument.querySelector('.TestCardSameLayerHost')),
+            hasPreludeStyle: Boolean(hostDocument.getElementById(PRELUDE_STYLE_ID)),
+          };
+          const log = hostWindow[FLIGHT_LOG_KEY] = Array.isArray(hostWindow[FLIGHT_LOG_KEY]) ? hostWindow[FLIGHT_LOG_KEY] : [];
+          log.push(entry);
+          if (log.length > MAX_LOG) log.splice(0, log.length - MAX_LOG);
+          window[FLIGHT_LOG_KEY] = log;
+        } catch (_e) {}
+      };
+
+      const hideBridgeDom = (hostDocument, ids) => {
+        ids.forEach(id => {
+          hostDocument.querySelectorAll(`.mes[mesid="${id}"]`).forEach(el => {
+            if (el.getAttribute('data-testcard-true-same-layer') === 'true') return;
+            el.style.display = 'none';
+            el.style.visibility = 'hidden';
+            el.setAttribute('hidden', '');
+            el.setAttribute('data-acu-same-layer-hidden', 'true');
+            el.classList.add('acu-same-layer-hidden');
+          });
+        });
+      };
+
+      const pass = stage => {
+        const hostWindow = getHostWindow();
+        const hostDocument = hostWindow.document;
+        const currentMessageId = getCurrentMessageId();
+        const ids = bridgeIds(hostWindow, currentMessageId);
+        hostDocument.body?.setAttribute(ACTIVE_ATTR, 'true');
+        ensurePreludeStyle(hostDocument, ids);
+        hideBridgeDom(hostDocument, ids);
+        writeFlightLog(hostWindow, stage, ids);
+      };
+
+      try {
+        pass('prelude_start');
+        const hostWindow = getHostWindow();
+        const hostDocument = hostWindow.document;
+        const schedule = stage => {
+          try { pass(stage); } catch (_e) {}
+        };
+        hostWindow.requestAnimationFrame?.(() => schedule('prelude_raf'));
+        hostWindow.setTimeout(() => schedule('prelude_timeout_0'), 0);
+        hostWindow.setTimeout(() => schedule('prelude_timeout_40'), 40);
+        hostWindow.setTimeout(() => schedule('prelude_timeout_160'), 160);
+        const chatRoot = hostDocument.querySelector('#chat');
+        if (chatRoot) {
+          const observer = new hostWindow.MutationObserver(() => schedule('prelude_mutation'));
+          observer.observe(chatRoot, { childList: true, subtree: false });
+          window.addEventListener('pagehide', () => observer.disconnect(), { once: true });
+        }
+      } catch (_e) {}
+    })();
+  </script>
+</head>
+<body>
+  <div id="app"></div>
+</body>
